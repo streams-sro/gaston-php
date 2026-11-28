@@ -5,6 +5,7 @@ namespace StreamsSro\Gaston\Tests;
 use PHPUnit\Framework\TestCase;
 use StreamsSro\Gaston\Exception\AuthenticationException;
 use StreamsSro\Gaston\Exception\BadRequestException;
+use StreamsSro\Gaston\Exception\ConflictException;
 use StreamsSro\Gaston\Exception\ExternalServiceException;
 use StreamsSro\Gaston\Exception\GastonApiException;
 use StreamsSro\Gaston\Exception\GastonException;
@@ -292,6 +293,37 @@ class GastonClientTest extends TestCase
     {
         $this->http->queueJson(array('result' => true));
         $this->assertTrue($this->client->deleteDirectory(5));
+    }
+
+    public function testDeleteMedia()
+    {
+        $this->http->queueJson(array('id' => 'me1', 'result' => true, 'deleted' => true));
+        $this->assertTrue($this->client->deleteMedia('me1'));
+        $this->assertSame('DELETE', $this->http->calls[0]['method']);
+        $this->assertStringContainsString('media_id=me1', $this->http->calls[0]['url']);
+    }
+
+    public function testDeleteMediaProcessingThrowsConflict()
+    {
+        $this->http->queueJson(
+            array('error' => "Media 'me1' is being processed and cannot be deleted yet.", 'state' => 'transcribing'),
+            409
+        );
+        try {
+            $this->client->deleteMedia('me1');
+            $this->fail('Expected a ConflictException.');
+        } catch (ConflictException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+            $payload = $e->getPayload();
+            $this->assertSame('transcribing', $payload['state']);
+        }
+    }
+
+    public function testDeleteMediaNotFound()
+    {
+        $this->http->queueJson(array('error' => "Media 'x' not found."), 404);
+        $this->expectException(NotFoundException::class);
+        $this->client->deleteMedia('x');
     }
 
     public function testRequiresToken()

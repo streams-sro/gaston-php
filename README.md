@@ -234,6 +234,22 @@ $tree = $client->directoryTree();
 $client->deleteDirectory($folder->id);
 ```
 
+## Deleting media
+
+```php
+use StreamsSro\Gaston\Exception\ConflictException;
+
+try {
+    $client->deleteMedia('me...'); // returns true
+} catch (ConflictException $e) {
+    echo 'Still being processed, try again once it has finished';
+}
+```
+
+Media that is still being processed (downloading, transcribing, ...) cannot be
+deleted and throws `ConflictException`; media that is not in your library
+throws `NotFoundException`.
+
 ## Search
 
 `$client->search($query, $from = 0, $max = 50, $dirIds = null, $lang = null, $mediaId = null)`
@@ -320,6 +336,7 @@ try {
 | `AuthenticationException`  | HTTP 403, invalid token / disabled user          |
 | `BadRequestException`      | HTTP 400, invalid parameters                     |
 | `NotFoundException`        | HTTP 404, resource not found                     |
+| `ConflictException`        | HTTP 409, resource is still being processed      |
 | `RateLimitException`       | HTTP 429, usage limit exceeded                   |
 | `ExternalServiceException` | HTTP 502, an external dependency failed upstream |
 | `GastonApiException`       | any other API error                              |

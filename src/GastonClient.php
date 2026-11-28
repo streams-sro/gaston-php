@@ -4,6 +4,7 @@ namespace StreamsSro\Gaston;
 
 use StreamsSro\Gaston\Exception\AuthenticationException;
 use StreamsSro\Gaston\Exception\BadRequestException;
+use StreamsSro\Gaston\Exception\ConflictException;
 use StreamsSro\Gaston\Exception\ExternalServiceException;
 use StreamsSro\Gaston\Exception\GastonApiException;
 use StreamsSro\Gaston\Exception\GastonException;
@@ -75,6 +76,7 @@ class GastonClient
         400 => BadRequestException::class,
         403 => AuthenticationException::class,
         404 => NotFoundException::class,
+        409 => ConflictException::class,
         429 => RateLimitException::class,
         502 => ExternalServiceException::class,
     );
@@ -176,6 +178,25 @@ class GastonClient
         return Media::fromArray(
             $this->request('PATCH', '/media', array('media_id' => $mediaId, 'dir_id' => $dirId))
         );
+    }
+
+    /**
+     * Delete a media item from the library. Returns true on success.
+     *
+     * @param string $mediaId The public media id (uid).
+     * @return bool
+     *
+     * @throws NotFoundException if the media is not in your library.
+     * @throws ConflictException if the media is still being processed (e.g. still downloading
+     *                           or transcribing); retry once it has finished.
+     */
+    public function deleteMedia(string $mediaId): bool
+    {
+        $data = $this->request('DELETE', '/media', array('media_id' => $mediaId));
+        if (is_array($data)) {
+            return !empty($data['result']);
+        }
+        return (bool) $data;
     }
 
     /**
