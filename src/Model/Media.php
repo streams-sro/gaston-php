@@ -64,6 +64,16 @@ class Media
     /** @var int|null */
     public $directoryId;
 
+    /**
+     * @var bool Whether $sentences cover only the first 30 minutes because of a free plan
+     *           limit. Only reported by {@see GastonClient::getMedia()}; always false on
+     *           the results of listMedia() and moveMedia().
+     */
+    public $truncated = false;
+
+    /** @var string|null Why the transcript is truncated, when it is (see {@see $truncated}). */
+    public $truncatedReason;
+
     /** @var array The original decoded payload. */
     public $raw;
 
@@ -100,6 +110,8 @@ class Media
         $self->diarizedSentences = !empty($data['diarized_sentences']) ? $data['diarized_sentences'] : array();
         $self->translationAlignment = !empty($data['translation_alignment']) ? $data['translation_alignment'] : array();
         $self->directoryId = isset($data['directory_id']) ? $data['directory_id'] : null;
+        $self->truncated = !empty($data['truncated']);
+        $self->truncatedReason = isset($data['truncated_reason']) ? $data['truncated_reason'] : null;
         $self->raw = $data;
         return $self;
     }

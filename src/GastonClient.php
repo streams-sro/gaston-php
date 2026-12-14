@@ -22,6 +22,9 @@ use StreamsSro\Gaston\Model\Media;
 use StreamsSro\Gaston\Model\MediaExport;
 use StreamsSro\Gaston\Model\MediaList;
 use StreamsSro\Gaston\Model\SearchResults;
+use StreamsSro\Gaston\Model\SourceDownload;
+use StreamsSro\Gaston\Model\SourceList;
+use StreamsSro\Gaston\Model\SourceResult;
 use StreamsSro\Gaston\Model\TranscribeResult;
 use StreamsSro\Gaston\Model\TranslateResult;
 use StreamsSro\Gaston\Model\User;
@@ -154,6 +157,10 @@ class GastonClient
 
     /**
      * Fetch a single media item including its sentences.
+     *
+     * On the free plan, only the first 30 minutes of the transcript are returned
+     * for longer files added in the Gaston web app; check {@see Media::$truncated}.
+     * Files added through the API are not limited.
      *
      * @param string      $mediaId The public media id (uid).
      * @param string|null $lang    Return sentences in this language (defaults to the original).
@@ -339,9 +346,10 @@ class GastonClient
      *
      * @param string      $mediaId          The public media id.
      * @param string      $format           One of {@see Languages::EXPORT_FORMATS}: "text",
-     *                                      "text_timestamps", "csv", "srt" or "audio". Exporting
-     *                                      audio, or any media longer than 30 minutes, requires a
-     *                                      paid plan.
+     *                                      "text_timestamps", "csv", "srt" or "audio". For files added
+     *                                      in the Gaston web app, exporting audio, or any media longer
+     *                                      than 30 minutes, requires a paid plan. Files added through
+     *                                      the API do not have this limit.
      * @param string|null $lang             Language of the transcript to export (defaults to the
      *                                      original). For "audio", a finished dubbed track in this
      *                                      language is returned if one exists.
@@ -355,7 +363,8 @@ class GastonClient
      * @return MediaExport The file content plus the filename and content type sent by the server.
      *
      * @throws BadRequestException     if $format is not supported or $maxWordsPerBlock is negative.
-     * @throws AuthenticationException if the export requires a paid plan.
+     * @throws AuthenticationException if the export requires a paid plan (only files added in the
+     *                                 Gaston web app).
      * @throws NotFoundException       if the media or its transcript does not exist.
      */
     public function exportMedia(
@@ -399,7 +408,8 @@ class GastonClient
      * @return string The path the file was written to.
      *
      * @throws BadRequestException     if $format is not supported or $maxWordsPerBlock is negative.
-     * @throws AuthenticationException if the export requires a paid plan.
+     * @throws AuthenticationException if the export requires a paid plan (only files added in the
+     *                                 Gaston web app).
      * @throws NotFoundException       if the media or its transcript does not exist.
      * @throws GastonException         if the file cannot be written.
      */
@@ -482,6 +492,117 @@ class GastonClient
         // tempnam() creates the file as 0600; give it the usual permissions.
         @chmod($target, 0666 & ~umask());
         return $target;
+    }
+
+    // -- sources ---------------------------------------------------------
+
+    /**
+     * List the sources of your library and the ones you monitor, paginated.
+     *
+     * A source is a YouTube channel, a website or your own uploads.
+     *
+     * @param int $page 1-based page number.
+     * @return SourceList
+     */
+    public function listSources(int $page = 1): SourceList
+    {
+        return SourceList::fromArray($this->request('GET', '/source/list', array('page' => $page)));
+    }
+
+    /**
+     * Add a new source by the URL of one of its videos or audio files.
+     *
+     * The file itself is added to your library and transcribed, which costs one
+     * file from your limit.
+     *
+     * @param string      $url   URL of any media item of the source (not of the channel itself).
+     * @param string|null $lang  Source language hint (see {@see Languages::SUPPORTED}).
+     * @param int|null    $dirId Directory to place the media into.
+     * @return SourceResult
+     *
+     * @throws BadRequestException      if $lang is not a supported language, the URL is that of a
+     *                                  channel or is unsupported/private, or the file is already
+     *                                  in your library.
+     * @throws ConflictException        if your library already has media of this source; the
+     *                                  existing source is under "source" in getPayload().
+     * @throws NotFoundException        if $dirId does not refer to an existing directory.
+     * @throws RateLimitException       if the file limit is reached.
+     * @throws ExternalServiceException if looking up the URL or queueing the file fails upstream.
+     */
+    public function addSource(string $url, $lang = null, $dirId = null): SourceResult
+    {
+        $this->assertSupportedLanguage($lang);
+        $data = $this->request(
+            'POST',
+            '/source',
+            array('url' => $url, 'lang' => $lang, 'dir_id' => $dirId)
+        );
+        return SourceResult::fromArray($data);
+    }
+
+    /**
+     * Turn monitoring of a source on or off.
+     *
+     * New media of a monitored source is added to your library automatically.
+     *
+     * @param string    $sourceId The source id (see {@see listSources()}).
+     * @param bool|null $enabled  The desired status. If omitted, the current one is flipped.
+     * @return bool Whether the source is monitored now (so false after turning monitoring off).
+     *
+     * @throws NotFoundException       if the source is not among your sources.
+     * @throws BadRequestException     if the source cannot be monitored (see
+     *                                 {@see \StreamsSro\Gaston\Model\Source::$canMonitor}).
+     * @throws AuthenticationException if you are on the free plan and already monitor another
+     *                                 source.
+     */
+    public function toggleSourceMonitoring(string $sourceId, $enabled = null): bool
+    {
+        $data = $this->request(
+            'PATCH',
+            '/source/monitoring',
+            array('source_id' => $sourceId, 'enabled' => $enabled)
+        );
+        return !empty($data['monitoring']);
+    }
+
+    /**
+     * Start downloading everything a source has ever published into your library.
+     *
+     * Requires a paid PRO plan (not a trial) and a YouTube channel. Runs in the
+     * background and can take a long time; use {@see getSourceDownload()} for the
+     * progress. A source can be downloaded only once: calling this again returns
+     * the existing download.
+     *
+     * @param string   $sourceId The source id (see {@see listSources()}).
+     * @param int|null $dirId    Directory to place the media into.
+     * @return SourceDownload
+     *
+     * @throws AuthenticationException if your plan does not include full downloads.
+     * @throws NotFoundException       if the source or the directory does not exist.
+     * @throws BadRequestException     if the source is not a YouTube channel.
+     * @throws RateLimitException      if this month's quota of full downloads is used up and
+     *                                 there are no purchased downloads left.
+     */
+    public function startSourceDownload(string $sourceId, $dirId = null): SourceDownload
+    {
+        return SourceDownload::fromArray(
+            $this->request('POST', '/source/download', array('source_id' => $sourceId, 'dir_id' => $dirId))
+        );
+    }
+
+    /**
+     * Fetch the progress of a full source download.
+     *
+     * @param string $sourceId The source id (a download has no id of its own).
+     * @return SourceDownload
+     *
+     * @throws NotFoundException if no full download of the source was started.
+     */
+    public function getSourceDownload(string $sourceId): SourceDownload
+    {
+        return SourceDownload::fromArray(
+            $this->request('GET', '/source/download', array('source_id' => $sourceId))
+        );
     }
 
     // -- digest ----------------------------------------------------------

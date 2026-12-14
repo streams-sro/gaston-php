@@ -55,6 +55,9 @@ $media = $client->getMedia($result->id, 'en');
 foreach ($media->sentences as $sentence) {
     echo $sentence->id, ' ', $sentence->getText(), ' ', $sentence->speaker, PHP_EOL;
 }
+if ($media->truncated) { // free plan, see "Truncated transcripts" below
+    echo $media->truncatedReason, PHP_EOL;
+}
 
 // Export a transcript (text, text_timestamps, csv, srt or audio)
 $client->exportMediaToFile($result->id, 'subtitles.srt', 'srt', 'de');
@@ -121,6 +124,14 @@ $fh = fopen('interview.mp4', 'rb');
 $client->transcribe($fh, 'en');
 ```
 
+## Truncated transcripts
+
+On the free plan, `getMedia()` returns only the first 30 minutes of the
+transcript for longer files that were added in the Gaston web app. In that case
+`$media->truncated` is true and `$media->truncatedReason` says why. Files added
+through the API do not have this limit. `listMedia()` and `moveMedia()` don't
+report truncation.
+
 ## Exporting
 
 `exportMedia()` returns the file in memory as a `MediaExport` (`->content`,
@@ -152,12 +163,69 @@ $client->exportMediaToFile($mediaId, $path, $format, $lang = null, $maxWordsPerB
 ```
 
 `$lang` defaults to the media's original language. `$maxWordsPerBlock` and
-`$includeSpeakers` only apply to `srt`. Exporting audio, or any media longer
-than 30 minutes, requires a paid plan; otherwise an `AuthenticationException`
-(HTTP 403) is thrown. Audio exports use the client's `$uploadTimeout` by
-default. `exportMediaToFile()` downloads to a temporary file next to the target
-first, so a failed export never leaves a partial file behind. The supported
-formats are listed in `Languages::EXPORT_FORMATS`.
+`$includeSpeakers` only apply to `srt`. Audio exports use the client's
+`$uploadTimeout` by default. `exportMediaToFile()` downloads to a temporary file
+next to the target first, so a failed export never leaves a partial file behind.
+The supported formats are listed in `Languages::EXPORT_FORMATS`.
+
+For files added in the Gaston web app, exporting audio, or any media longer than
+30 minutes, requires a paid plan; otherwise an `AuthenticationException`
+(HTTP 403) is thrown. Files added through the API do not have this limit.
+
+## Sources
+
+A source is where media comes from: a YouTube channel, a website or your own
+uploads (`$source->type` is `youtube`, `web` or `user`, see
+`Languages::SOURCE_TYPE_*`).
+
+```php
+// Sources of your library, plus the ones you monitor (50 per page)
+$page = $client->listSources(1);
+echo 'total: ', $page->total, ' pages: ', $page->pages, PHP_EOL;
+foreach ($page as $source) {
+    echo $source->id, ' ', $source->title, ' ', $source->type, ' ', $source->mediaCount, PHP_EOL;
+}
+
+// Add a source by the URL of any of its videos or audio files. That file is added
+// to your library and transcribed, which costs one file from your limit.
+$added = $client->addSource('https://youtu.be/dQw4w9WgXcQ', 'en');
+echo $added->source->id, ' ', $added->media->id, ' ', $added->media->state, PHP_EOL;
+
+// Add new media of the source to the library automatically
+$client->toggleSourceMonitoring($added->source->id, true);  // returns true
+$client->toggleSourceMonitoring($added->source->id, false); // returns false
+
+// Download everything the source has ever published (runs in the background)
+$client->startSourceDownload($added->source->id);
+$download = $client->getSourceDownload($added->source->id);
+echo $download->state, PHP_EOL;
+```
+
+The full signatures are:
+
+```php
+$client->listSources($page = 1);
+$client->addSource($url, $lang = null, $dirId = null);
+$client->toggleSourceMonitoring($sourceId, $enabled = null);
+$client->startSourceDownload($sourceId, $dirId = null);
+$client->getSourceDownload($sourceId);
+```
+
+- `addSource()` throws `ConflictException` if your library already has media of
+  the source (the existing source is in `->getPayload()['source']`), and
+  `BadRequestException` for the URL of a channel itself.
+- `toggleSourceMonitoring()` returns whether the source is monitored now.
+  Without `$enabled`, the current status is flipped.
+- Only sources with `$source->canMonitor` (YouTube channels) can be monitored or
+  downloaded; others throw `BadRequestException`.
+- The free plan can monitor one source at a time, and full downloads require a
+  paid PRO plan (not a trial); otherwise `AuthenticationException` (HTTP 403) is
+  thrown. Using up the monthly quota of full downloads throws
+  `RateLimitException`.
+- A source can be downloaded only once; starting it again returns the existing
+  download. `SourceDownload::$state` is one of `pending`, `downloading`,
+  `finished` or `error` (`Languages::SOURCE_DOWNLOAD_STATE_*`), with the helpers
+  `isFinished()` (also true after a failure) and `isFailed()`.
 
 ## Digest
 
@@ -325,21 +393,21 @@ try {
 } catch (RateLimitException $e) {
     echo 'File limit reached';
 } catch (AuthenticationException $e) {
-    echo 'Bad token / disabled account';
+    echo 'Bad token / disabled account / not included in your plan';
 } catch (NotFoundException $e) {
     echo 'Not found: ', $e->getMessage();
 }
 ```
 
-| Exception                  | Trigger                                        |
-|----------------------------|-------------------------------------------------|
-| `AuthenticationException`  | HTTP 403, invalid token / disabled user          |
-| `BadRequestException`      | HTTP 400, invalid parameters                     |
-| `NotFoundException`        | HTTP 404, resource not found                     |
-| `ConflictException`        | HTTP 409, resource is still being processed      |
-| `RateLimitException`       | HTTP 429, usage limit exceeded                   |
-| `ExternalServiceException` | HTTP 502, an external dependency failed upstream |
-| `GastonApiException`       | any other API error                              |
+| Exception                  | Trigger                                                            |
+|----------------------------|--------------------------------------------------------------------|
+| `AuthenticationException`  | HTTP 403, invalid token / disabled user / plan restriction         |
+| `BadRequestException`      | HTTP 400, invalid parameters                                       |
+| `NotFoundException`        | HTTP 404, resource not found                                       |
+| `ConflictException`        | HTTP 409, resource is still being processed / source already added |
+| `RateLimitException`       | HTTP 429, usage limit exceeded                                     |
+| `ExternalServiceException` | HTTP 502, an external dependency failed upstream                   |
+| `GastonApiException`       | any other API error                                                |
 
 Every API exception carries `->getStatusCode()`, `->getMessage()`,
 `->getDetails()` and the raw `->getPayload()`. `GastonException` is the base

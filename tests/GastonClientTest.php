@@ -12,7 +12,9 @@ use StreamsSro\Gaston\Exception\GastonException;
 use StreamsSro\Gaston\Exception\NotFoundException;
 use StreamsSro\Gaston\Exception\RateLimitException;
 use StreamsSro\Gaston\GastonClient;
+use StreamsSro\Gaston\Languages;
 use StreamsSro\Gaston\Model\MediaExport;
+use StreamsSro\Gaston\Model\Source;
 
 /**
  * Tests for GastonClient using a fake HTTP transport.
@@ -106,6 +108,28 @@ class GastonClientTest extends TestCase
         $media = $this->client->getMedia('m1');
 
         $this->assertSame('hello there', $media->sentences[0]->getText());
+    }
+
+    public function testGetMediaTruncated()
+    {
+        $this->http->queueJson(array(
+            'id' => 'm1', 'sentences' => array(), 'truncated' => true, 'truncated_reason' => 'Free plan.',
+        ));
+        $this->http->queueJson(array('id' => 'm1', 'sentences' => array(), 'truncated' => false));
+        $this->http->queueJson(array('id' => 'm1'));
+
+        $media = $this->client->getMedia('m1');
+        $this->assertTrue($media->truncated);
+        $this->assertSame('Free plan.', $media->truncatedReason);
+
+        $media = $this->client->getMedia('m1');
+        $this->assertFalse($media->truncated);
+        $this->assertNull($media->truncatedReason);
+
+        // PATCH /media does not send the field at all.
+        $media = $this->client->moveMedia('m1');
+        $this->assertFalse($media->truncated);
+        $this->assertNull($media->truncatedReason);
     }
 
     public function testMoveMediaReturnsMedia()
@@ -520,6 +544,177 @@ class GastonClientTest extends TestCase
         }
     }
 
+    public function testListSources()
+    {
+        $this->http->queueJson(array('sources' => array($this->sourceData()), 'total' => 51, 'pages' => 2));
+
+        $page = $this->client->listSources(2);
+
+        $this->assertCount(1, $page);
+        $this->assertSame(51, $page->total);
+        $this->assertSame(2, $page->pages);
+        $items = iterator_to_array($page);
+        $source = $items[0];
+        $this->assertInstanceOf(Source::class, $source);
+        $this->assertSame('so1', $source->id);
+        $this->assertSame('Bees', $source->title);
+        $this->assertSame(Languages::SOURCE_TYPE_YOUTUBE, $source->type);
+        $this->assertSame('https://cdn/x.jpg', $source->thumbnail);
+        $this->assertNull($source->language);
+        $this->assertTrue($source->canMonitor);
+        $this->assertFalse($source->monitoring);
+        $this->assertSame(3, $source->mediaCount);
+        $this->assertSame('2026-12-01T10:00:00', $source->lastPublishedAt);
+        $this->assertSame($this->sourceData(), $source->raw);
+
+        $this->assertLastRequest('GET', '/source/list', array('page' => '2'));
+    }
+
+    public function testAddSource()
+    {
+        $this->http->queueJson(array(
+            'source' => $this->sourceData(),
+            'media' => array('id' => 'me1', 'state' => 'pending'),
+        ));
+
+        $added = $this->client->addSource('https://youtu.be/x', 'en', 5);
+
+        $this->assertSame('so1', $added->source->id);
+        $this->assertSame('me1', $added->media->id);
+        $this->assertSame('pending', $added->media->state);
+        $this->assertLastRequest('POST', '/source', array(
+            'url' => 'https://youtu.be/x', 'lang' => 'en', 'dir_id' => '5',
+        ));
+    }
+
+    public function testAddSourceRejectsBadLang()
+    {
+        try {
+            $this->client->addSource('https://youtu.be/x', 'xx');
+            $this->fail('Expected a BadRequestException.');
+        } catch (BadRequestException $e) {
+            $this->assertStringContainsString("'xx'", $e->getMessage());
+        }
+        $this->assertSame(array(), $this->http->calls);
+    }
+
+    public function testAddSourceAlreadyAdded()
+    {
+        $this->http->queueJson(
+            array('error' => 'You already have this source.', 'source' => $this->sourceData()),
+            409
+        );
+        try {
+            $this->client->addSource('https://youtu.be/x');
+            $this->fail('Expected a ConflictException.');
+        } catch (ConflictException $e) {
+            $this->assertSame(409, $e->getStatusCode());
+            $this->assertSame('so1', $e->getPayload()['source']['id']);
+        }
+    }
+
+    public function testIrishIsAcceptedAsSourceLanguage()
+    {
+        $this->http->queueJson(array('source' => $this->sourceData(), 'media' => array('id' => 'me1')));
+        $this->client->addSource('https://youtu.be/x', 'ga');
+        $this->assertLastRequest('POST', '/source', array('url' => 'https://youtu.be/x', 'lang' => 'ga'));
+
+        $this->http->queueJson(array('id' => 'me1', 'state' => 'pending'));
+        $this->client->transcribeUrl('https://youtu.be/x', 'ga');
+        $this->assertLastRequest(
+            'POST', '/media/transcribe-url', array('url' => 'https://youtu.be/x', 'lang' => 'ga')
+        );
+    }
+
+    public function testToggleSourceMonitoring()
+    {
+        $this->http->queueJson(array('id' => 'so1', 'monitoring' => true));
+        $this->assertTrue($this->client->toggleSourceMonitoring('so1', true));
+        $this->assertLastRequest(
+            'PATCH', '/source/monitoring', array('source_id' => 'so1', 'enabled' => 'true')
+        );
+
+        // false must really be sent: leaving it out would flip the status.
+        $this->http->queueJson(array('id' => 'so1', 'monitoring' => false));
+        $this->assertFalse($this->client->toggleSourceMonitoring('so1', false));
+        $this->assertLastRequest(
+            'PATCH', '/source/monitoring', array('source_id' => 'so1', 'enabled' => 'false')
+        );
+
+        $this->http->queueJson(array('id' => 'so1', 'monitoring' => true));
+        $this->assertTrue($this->client->toggleSourceMonitoring('so1'));
+        $this->assertLastRequest('PATCH', '/source/monitoring', array('source_id' => 'so1'));
+    }
+
+    public function testToggleSourceMonitoringFreePlanLimit()
+    {
+        $this->http->queueJson(array('error' => 'You are on the free plan.'), 403);
+        $this->expectException(AuthenticationException::class);
+        $this->client->toggleSourceMonitoring('so1', true);
+    }
+
+    public function testStartSourceDownload()
+    {
+        $this->http->queueJson($this->downloadData('pending'));
+
+        $download = $this->client->startSourceDownload('so1', 5);
+
+        $this->assertSame('so1', $download->sourceId);
+        $this->assertSame('pending', $download->state);
+        $this->assertNull($download->addedMedia);
+        $this->assertNull($download->failedUrls);
+        $this->assertSame('2026-12-14T10:00:00', $download->createdAt);
+        $this->assertNull($download->startedAt);
+        $this->assertNull($download->finishedAt);
+        $this->assertSame($this->downloadData('pending'), $download->raw);
+        $this->assertLastRequest('POST', '/source/download', array('source_id' => 'so1', 'dir_id' => '5'));
+    }
+
+    public function testStartSourceDownloadQuotaUsedUp()
+    {
+        $this->http->queueJson(array('error' => 'Quota used up.'), 429);
+        $this->expectException(RateLimitException::class);
+        $this->client->startSourceDownload('so1');
+    }
+
+    public function testGetSourceDownloadStates()
+    {
+        // state => [isFinished, isFailed]
+        $states = array(
+            Languages::SOURCE_DOWNLOAD_STATE_PENDING => array(false, false),
+            Languages::SOURCE_DOWNLOAD_STATE_DOWNLOADING => array(false, false),
+            Languages::SOURCE_DOWNLOAD_STATE_FINISHED => array(true, false),
+            Languages::SOURCE_DOWNLOAD_STATE_ERROR => array(true, true),
+        );
+        foreach ($states as $state => $expected) {
+            $this->http->queueJson($this->downloadData($state));
+            $download = $this->client->getSourceDownload('so1');
+            $this->assertSame($state, $download->state);
+            $this->assertSame($expected, array($download->isFinished(), $download->isFailed()), $state);
+            $this->assertLastRequest('GET', '/source/download', array('source_id' => 'so1'));
+        }
+    }
+
+    public function testSourceDownloadPassesServerValuesThrough()
+    {
+        // The server does not specify these types, so they must not be cast or defaulted.
+        foreach (array(0, 12, array(), array('https://youtu.be/x'), '[]') as $value) {
+            $this->http->queueJson(
+                array('added_media' => $value, 'failed_urls' => $value) + $this->downloadData('finished')
+            );
+            $download = $this->client->getSourceDownload('so1');
+            $this->assertSame($value, $download->addedMedia);
+            $this->assertSame($value, $download->failedUrls);
+        }
+    }
+
+    public function testGetSourceDownloadNotFound()
+    {
+        $this->http->queueJson(array('error' => 'No full download.'), 404);
+        $this->expectException(NotFoundException::class);
+        $this->client->getSourceDownload('so1');
+    }
+
     public function testCreateDigest()
     {
         $this->http->queueJson(array(
@@ -530,7 +725,7 @@ class GastonClientTest extends TestCase
         ));
 
         $digest = $this->client->createDigest(
-            'https://youtu.be/x', 'en', 5, 'detailed', 'Who is speaking?', 'ga'
+            'https://youtu.be/x', 'en', 5, 'detailed', 'Who is speaking?', 'xx'
         );
 
         $this->assertSame('me1', $digest->id);
@@ -557,7 +752,7 @@ class GastonClientTest extends TestCase
             'detail' => 'detailed',
             'question' => 'Who is speaking?',
             // Not in Languages::SUPPORTED; the server validates answer_lang.
-            'answer_lang' => 'ga',
+            'answer_lang' => 'xx',
         ), $query);
     }
 
@@ -791,6 +986,50 @@ class GastonClientTest extends TestCase
 
     /** @var string[] Temporary directories removed in tearDown(). */
     private $tempDirs = array();
+
+    /**
+     * @return array A source as sent by the API.
+     */
+    private function sourceData()
+    {
+        return array(
+            'id' => 'so1',
+            'title' => 'Bees',
+            'type' => 'youtube',
+            'thumbnail' => 'https://cdn/x.jpg',
+            'language' => null,
+            'can_monitor' => true,
+            'monitoring' => false,
+            'media_count' => 3,
+            'last_published_at' => '2026-12-01T10:00:00',
+        );
+    }
+
+    /**
+     * @return array A source download as sent by the API.
+     */
+    private function downloadData($state)
+    {
+        return array(
+            'source_id' => 'so1',
+            'state' => $state,
+            'added_media' => null,
+            'failed_urls' => null,
+            'created_at' => '2026-12-14T10:00:00',
+            'started_at' => null,
+            'finished_at' => null,
+        );
+    }
+
+    private function assertLastRequest($method, $path, array $query)
+    {
+        $call = $this->http->lastCall();
+        $this->assertSame($method, $call['method']);
+        $this->assertSame($path, parse_url($call['url'], PHP_URL_PATH));
+        parse_str((string) parse_url($call['url'], PHP_URL_QUERY), $sent);
+        $this->assertSame($query, $sent);
+        $this->assertSame('gapi-test', $call['headers']['token']);
+    }
 
     protected function tearDown(): void
     {

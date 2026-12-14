@@ -17,7 +17,7 @@ final class Languages
      */
     const SUPPORTED = array(
         'af', 'am', 'ar', 'as', 'az', 'ba', 'be', 'bg', 'bn', 'bo', 'br', 'bs', 'ca', 'cs', 'cy', 'da', 'de',
-        'el', 'en', 'es', 'et', 'eu', 'fa', 'fi', 'fo', 'fr', 'gl', 'gu', 'ha', 'haw', 'he', 'hi', 'hr', 'ht',
+        'el', 'en', 'es', 'et', 'eu', 'fa', 'fi', 'fo', 'fr', 'ga', 'gl', 'gu', 'ha', 'haw', 'he', 'hi', 'hr', 'ht',
         'hu', 'hy', 'id', 'is', 'it', 'ja', 'jw', 'ka', 'kk', 'km', 'kn', 'ko', 'la', 'lb', 'ln', 'lo', 'lt',
         'lv', 'mg', 'mi', 'mk', 'ml', 'mn', 'mr', 'ms', 'mt', 'my', 'ne', 'nl', 'nn', 'no', 'oc', 'pa', 'pl',
         'ps', 'pt', 'ro', 'ru', 'sa', 'sd', 'si', 'sk', 'sl', 'sn', 'so', 'sq', 'sr', 'su', 'sv', 'sw', 'ta',
@@ -44,8 +44,8 @@ final class Languages
     /**
      * Formats accepted by {@see GastonClient::exportMedia()}. "text_timestamps"
      * is plain text with a timestamp before each sentence; "audio" returns the
-     * media file itself (or a finished dubbed track for the language) and
-     * requires a paid plan.
+     * media file itself (or a finished dubbed track for the language). On the
+     * free plan, "audio" is not available for files added in the Gaston web app.
      *
      * @var string[]
      */
@@ -73,6 +73,17 @@ final class Languages
 
     /** @var string[] */
     const DIGEST_DETAILS = array(self::DIGEST_DETAIL_BRIEF, self::DIGEST_DETAIL_DETAILED);
+
+    /** Possible values of Source::$type. */
+    const SOURCE_TYPE_USER = 'user';
+    const SOURCE_TYPE_YOUTUBE = 'youtube';
+    const SOURCE_TYPE_WEB = 'web';
+
+    /** Possible values of SourceDownload::$state. */
+    const SOURCE_DOWNLOAD_STATE_PENDING = 'pending';
+    const SOURCE_DOWNLOAD_STATE_DOWNLOADING = 'downloading';
+    const SOURCE_DOWNLOAD_STATE_FINISHED = 'finished';
+    const SOURCE_DOWNLOAD_STATE_ERROR = 'error';
 
     private function __construct()
     {
